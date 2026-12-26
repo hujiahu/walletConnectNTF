@@ -1,0 +1,749 @@
+<!DOCTYPE html>
+<!--
+================================================================================
+ NFTMarket 前端操作页（给后端开发者看的「逐步骤注释版」）
+================================================================================
+ 你不需要懂 React / Vue / 打包工具：本文件只有一个 HTML，双击/用本地静态服务打开即可。
+
+ 【后端视角速查】
+   HTML        = 页面骨架（相当于后端模板渲染出来的 DOM 结构）
+   CSS         = 样式（只管好看，不影响业务逻辑）
+   JavaScript  = 跑在浏览器里的业务逻辑（事件驱动：点按钮 -> 执行一个函数）
+   window.ethereum = 浏览器插件（MetaMask）注入的 RPC 提供者，相当于后端配置的节点连接
+   publicClient    = 只读客户端（eth_call / eth_getLogs），不用签名、不花 gas
+   walletClient    = 写客户端（发交易），需要钱包签名、需要 gas
+   approve         = 授权（相当于给第三方服务颁发带额度的 access token）
+   writeContract   = 提交一笔链上交易，返回交易哈希 txHash
+   waitForTransactionReceipt = 等待交易被打包并拿到回执（相当于提交任务后等结果）
+   watchContractEvent = 订阅链上事件（相当于后端的 MQ 消费者，对应 viem_monitor.mjs）
+   BigInt / wei    = 链上 uint256 类金额最小单位；100 Token = 100 * 10^18 wei
+
+ 【运行前准备（很重要）】
+   1. 浏览器安装 MetaMask 插件，并新建一个测试账户（切勿用主网真实资产测试）。
+   2. 启动本地 Anvil：anvil --port 8545
+   3. MetaMask 添加网络：RPC http://127.0.0.1:8545，Chain ID 31337，货币 ETH。
+   4. 把 Anvil 输出的测试私钥导入 MetaMask（仅本地测试可用）。
+   5. 不要用 file:// 直接打开本页（部分浏览器限制插件注入）；在本文件目录执行：
+        python -m http.server 8080
+      然后浏览器访问 http://127.0.0.1:8080/NFTMarket_frontend.html
+   6. 部署好同目录的 NFTMarket.sol，把合约地址填到第 2 步。
+
+ 【本页覆盖的 7 个步骤】
+   第 1 步：连接钱包（身份认证）
+   第 2 步：填写 NFTMarket 地址并读取市场配置（paymentToken / 价格精度）
+   第 3 步：上架 NFT（先 approve NFT，再 list，触发 NFTListed）
+   第 4 步：普通购买 buyNFT（先 approve ERC20，再 buyNFT，触发 NFTSold）
+   第 5 步：回调购买 buyNFTWithCallback（无需 ERC20 approve，经 tokensReceived 触发 NFTSold）
+   第 6 步：查询挂单详情（只读）
+   第 7 步：实时事件日志面板（与后台 viem_monitor.mjs 监听同一批事件）
+================================================================================
+-->
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NFTMarket 前端操作页（逐步骤注释版）</title>
+  <!-- CSS 只负责排版和颜色；后端开发可以先完全跳过 <style> 这一段 -->
+  <style>
+    :root {
+      --bg: #f6f8fb;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --text: #1e293b;
+      --muted: #64748b;
+      --primary: #2563eb;
+      --primary-hover: #1d4ed8;
+      --ok: #15803d;
+      --err: #b91c1c;
+      --code-bg: #0f172a;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 24px;
+      font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+      background: var(--bg); color: var(--text); line-height: 1.6;
+    }
+    .wrap { max-width: 980px; margin: 0 auto; }
+    header {
+      background: #1e3a8a; color: #fff; padding: 22px 26px; border-radius: 12px;
+      margin-bottom: 20px;
+    }
+    header h1 { margin: 0 0 6px; font-size: 22px; }
+    header p { margin: 0; font-size: 14px; opacity: .9; }
+    .card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 12px;
+      padding: 20px 24px; margin-bottom: 16px;
+    }
+    .step-title {
+      display: flex; align-items: center; gap: 10px;
+      font-size: 17px; font-weight: 700; margin: 0 0 8px;
+    }
+    .badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 28px; height: 28px; border-radius: 50%;
+      background: var(--primary); color: #fff; font-size: 14px; flex: none;
+    }
+    .desc { color: var(--muted); font-size: 13px; margin: 0 0 14px; }
+    .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; margin-bottom: 10px; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
+    input {
+      padding: 9px 11px; border: 1px solid #cbd5e1; border-radius: 8px;
+      font-size: 13px; min-width: 180px; font-family: ui-monospace, Consolas, monospace;
+    }
+    input.wide { flex: 1; min-width: 320px; }
+    button {
+      padding: 9px 16px; border: 0; border-radius: 8px; cursor: pointer;
+      background: var(--primary); color: #fff; font-size: 13px; font-weight: 600;
+    }
+    button:hover { background: var(--primary-hover); }
+    button.secondary { background: #475569; }
+    button.secondary:hover { background: #334155; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    .hint {
+      background: #eff6ff; border-left: 3px solid var(--primary);
+      padding: 8px 12px; font-size: 12px; color: #1e40af; border-radius: 0 6px 6px 0;
+      margin: 10px 0;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { border: 1px solid var(--border); padding: 8px 10px; text-align: left; }
+    th { background: #f1f5f9; }
+    pre {
+      background: var(--code-bg); color: #e2e8f0; padding: 14px; border-radius: 8px;
+      font-size: 12px; overflow-x: auto; max-height: 320px; overflow-y: auto;
+      font-family: ui-monospace, Consolas, monospace; white-space: pre-wrap; word-break: break-all;
+    }
+    .status { font-size: 13px; margin-top: 10px; }
+    .status.ok { color: var(--ok); }
+    .status.err { color: var(--err); }
+    .kv { font-size: 13px; color: var(--muted); }
+    .kv code { color: var(--text); background: #f1f5f9; padding: 1px 5px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- ========================================================================
+       HTML 部分：页面骨架。
+       每个 <section class="card"> 是一个操作步骤卡片，对应后方 JS 中的一个按钮事件。
+       ======================================================================== -->
+  <header>
+    <h1>NFTMarket 前端操作页（逐步骤注释版）</h1>
+    <p>面向后端开发者：每一步「做什么、为什么、代码在哪」都写清楚了；与 NFTMarket.sol / viem_monitor.mjs 配套使用。</p>
+  </header>
+
+  <!-- 概念对照：帮后端同学把前端名词映射到熟悉的后端概念 -->
+  <section class="card">
+    <h2 class="step-title">预备知识：前端概念 ↔ 后端概念对照</h2>
+    <table>
+      <tr><th>前端 / 链上概念</th><th>后端类比</th><th>在本页的作用</th></tr>
+      <tr><td>钱包地址 account</td><td>登录用户 ID / 身份凭证</td><td>决定「你是谁」，交易用谁的私钥签名</td></tr>
+      <tr><td>MetaMask</td><td>密钥管理 + 签名服务</td><td>浏览器插件持有私钥，页面不接触私钥</td></tr>
+      <tr><td>approve</td><td>OAuth 授权 / 颁发 token</td><td>允许市场合约代你划转 NFT 或 ERC20 Token</td></tr>
+      <tr><td>writeContract</td><td>POST 写接口</td><td>提交一笔会改变链上状态的交易</td></tr>
+      <tr><td>readContract</td><td>GET 查询接口</td><td>只读查询，不花 gas</td></tr>
+      <tr><td>交易回执 receipt</td><td>任务执行结果</td><td>确认交易成功，并从 logs 里解析事件</td></tr>
+      <tr><td>事件 event</td><td>MQ 消息 / 回调通知</td><td>后台 viem_monitor.mjs 与本页同时消费这些日志</td></tr>
+    </table>
+    <div class="hint">
+      运行方式：先 <code>anvil --port 8545</code>，再在本目录执行 <code>python -m http.server 8080</code>，
+      浏览器打开 <code>http://127.0.0.1:8080/NFTMarket_frontend.html</code>（MetaMask 需连到 Chain ID 31337）。
+    </div>
+  </section>
+
+  <!-- 第 1 步：连接钱包 -->
+  <section class="card">
+    <h2 class="step-title"><span class="badge">1</span>连接钱包（相当于后端「登录」）</h2>
+    <p class="desc">
+      前端不能直接读私钥，只能请求 MetaMask 授权公开地址。<br>
+      点击按钮后：调用 <code>eth_requestAccounts</code> → 拿到当前账户 → 创建读/写两个 viem 客户端。
+    </p>
+    <div class="row">
+      <button id="btnConnect">连接 MetaMask 钱包</button>
+      <button id="btnSwitch" class="secondary">切换到 Anvil 本地链 (31337)</button>
+    </div>
+    <div id="walletInfo" class="kv">当前状态：未连接</div>
+    <div id="walletStatus" class="status"></div>
+  </section>
+
+  <!-- 第 2 步：填写合约地址并读取市场配置 -->
+  <section class="card">
+    <h2 class="step-title"><span class="badge">2</span>填写 NFTMarket 地址并读取配置</h2>
+    <p class="desc">
+      只需要填 NFTMarket 合约地址；点击「读取市场配置」会通过 <code>readContract</code> 自动查询
+      <code>paymentToken()</code>（支付用 ERC20 地址）和 <code>nextListId</code>（下一个挂单编号），
+      还会读取 Token 的 <code>decimals()</code> 用于价格换算。地址会保存到浏览器 localStorage，刷新不丢。
+    </p>
+    <div class="row">
+      <input id="marketAddress" class="wide" placeholder="NFTMarket 合约地址，例如 0x9fE4...6e0" />
+      <button id="btnLoadMarket">读取市场配置</button>
+    </div>
+    <div id="marketInfo" class="kv">尚未读取</div>
+    <div id="marketStatus" class="status"></div>
+  </section>
+
+  <!-- 第 3 步：上架 NFT -->
+  <section class="card">
+    <h2 class="step-title"><span class="badge">3</span>上架 NFT：先授权，再 list（触发 NFTListed）</h2>
+    <p class="desc">
+      后端开发最容易混淆的是「为什么要点两次」：<br>
+      <b>3a 授权 NFT</b>：调用 NFT 合约的 <code>approve(market, tokenId)</code>，允许市场合约在成交时把 NFT 转走（类似先给服务开通访问权限）。<br>
+      <b>3b 上架</b>：调用 <code>NFTMarket.list(nftAddr, tokenId, priceWei)</code>，把挂单写进合约并发出 <code>NFTListed</code> 事件。
+    </p>
+    <div class="row">
+      <input id="listNft" class="wide" placeholder="NFT 合约地址（ERC721）" />
+      <input id="listTokenId" placeholder="tokenId，例如 0" />
+      <input id="listPrice" placeholder="价格（Token 个数，例如 100）" />
+    </div>
+    <div class="row">
+      <button id="btnApproveNft">3a. 授权 NFT 给市场</button>
+      <button id="btnList">3b. 上架 list()</button>
+      <button id="btnMint" class="secondary">可选：NFT 合约 mint(address to)</button>
+    </div>
+    <div class="hint">
+      可选 mint 按钮只在你的 NFT 合约带有 <code>mint(address to)</code> 签名时可用；若课程合约签名不同（如 <code>mint(address,uint256)</code>），用 cast 铸造即可。
+      价格输入「100」会自动按 Token 精度换算为 100000000000000000000 wei。
+    </div>
+    <div id="listStatus" class="status"></div>
+  </section>
+
+  <!-- 第 4 步：普通购买 -->
+  <section class="card">
+    <h2 class="step-title"><span class="badge">4</span>普通购买 buyNFT（先 approve Token，再买，触发 NFTSold）</h2>
+    <p class="desc">
+      方式一（传统授权模式）：<br>
+      <b>4a 授权 ERC20</b>：<code>paymentToken.approve(market, price)</code>，允许市场把你的 Token 划给卖家。<br>
+      <b>4b 购买</b>：<code>market.buyNFT(listId)</code>，合约内部 <code>transferFrom(买家→卖家)</code> + <code>transferFrom(卖家→买家)</code>，
+      并发出 <code>NFTSold</code> 事件。
+    </p>
+    <div class="row">
+      <input id="buyListId" placeholder="挂单 ID listId，例如 0" />
+      <button id="btnApproveToken">4a. 授权 ERC20 额度</button>
+      <button id="btnBuy">4b. 执行 buyNFT()</button>
+    </div>
+    <div id="buyStatus" class="status"></div>
+  </section>
+
+  <!-- 第 5 步：回调购买 -->
+  <section class="card">
+    <h2 class="step-title"><span class="badge">5</span>一键回调购买 transferWithCallbackAndData（无需 ERC20 授权）</h2>
+    <p class="desc">
+      方式二（扩展 ERC20 回调模式）：由<b>买家钱包直接调用</b>
+      <code>token.transferWithCallbackAndData(market, price, abi.encode(listId))</code>。<br>
+      Token 合约先从买家扣款转到市场，再自动回调 <code>NFTMarket.tokensReceived()</code> → 完成交割并发出 <code>NFTSold</code>。<br>
+      <b>为什么必须由买家直接调 Token</b>：Token 的 <code>transferWithCallbackAndData</code> 从 <code>msg.sender</code> 扣款；
+      若绕道 <code>market.buyNFTWithCallback()</code>，<code>msg.sender</code> 就变成市场合约（余额为 0），会报 <code>MyToken: insufficient balance</code>。<br>
+      <b>不需要第 4a 步的 ERC20 approve</b>，但卖家上架时仍需完成第 3a 步的 NFT 授权。
+    </p>
+    <div class="row">
+      <input id="cbListId" placeholder="挂单 ID listId，例如 1" />
+      <button id="btnCallbackBuy">一键回调购买 transferWithCallbackAndData()</button>
+    </div>
+    <div id="cbStatus" class="status"></div>
+  </section>
+
+  <!-- 第 6 步：只读查询 -->
+  <section class="card">
+    <h2 class="step-title"><span class="badge">6</span>查询挂单详情（只读，不花 gas）</h2>
+    <p class="desc">调用 <code>getListing(listId)</code>，查看卖家、NFT 地址、tokenId、价格与是否在售。</p>
+    <div class="row">
+      <input id="queryListId" placeholder="挂单 ID listId，例如 0" />
+      <button id="btnQuery" class="secondary">查询挂单</button>
+    </div>
+    <div id="queryResult" class="kv">尚未查询</div>
+  </section>
+
+  <!-- 第 7 步：实时事件日志 -->
+  <section class="card">
+    <h2 class="step-title"><span class="badge">7</span>实时事件日志（网页版后台监听）</h2>
+    <p class="desc">
+      与同目录 <code>viem_monitor.mjs</code> 使用同一套 viem <code>watchContractEvent</code> 和同一份事件 ABI。
+      只要链上发生上架 / 成交 / 下架，这里就会追加一行日志；后台脚本也会同时打印。
+    </p>
+    <div class="row">
+      <button id="btnWatch">开始监听事件</button>
+      <button id="btnUnwatch" class="secondary">停止监听</button>
+      <button id="btnClear" class="secondary">清空日志</button>
+    </div>
+    <pre id="eventLog">[等待监听...] 点击「开始监听事件」后，链上发生 list / buyNFT / tokensReceived 会在这里打印日志。
+</pre>
+  </section>
+
+</div>
+
+<!-- ============================================================================
+     JavaScript 部分：真正的业务逻辑。
+     说明：type="module" 表示使用 ES 模块，可以直接从 CDN import viem（无需 npm / 打包）。
+     ============================================================================ -->
+<script type="module">
+  // --------------------------------------------------------------------------
+  // 【导入依赖】相当于后端的 import / require。
+  // 从 esm.sh CDN 加载 viem 2.58.15，浏览器会自动下载并缓存。
+  // --------------------------------------------------------------------------
+  import {
+    createPublicClient,   // 只读客户端：查合约、查日志（不用签名）
+    createWalletClient,   // 写客户端：发交易（需要 MetaMask 签名）
+    custom,               // 把 MetaMask 的 window.ethereum 包装成 viem 能用的传输层
+    parseAbi,             // 把人类可读的「函数/事件签名字符串」转成 ABI 数组
+    parseUnits,           // 金额换算：100（Token 个数） -> 100000000000000000000n（wei）
+    formatUnits,          // 金额换算：wei -> Token 个数（仅用于展示）
+    decodeEventLog,       // 从交易回执的 logs 中解析出事件名与参数
+    encodeAbiParameters,  // 把 listId 编码成 32 字节，等价于 Solidity 的 abi.encode(listId)
+    parseAbiParameters    // 描述编码参数类型，例如 'uint256'
+  } from 'https://esm.sh/viem@2.58.15';
+
+  // --------------------------------------------------------------------------
+  // 【ABI 定义】ABI = 合约对外暴露的函数和事件说明书，相当于后端的接口文档 / DTO。
+  // 这里的事件签名必须与 NFTMarket.sol 一字不差，否则解码不出来。
+  // --------------------------------------------------------------------------
+  const MARKET_ABI = parseAbi([
+    // 写函数（会发交易、改链上状态）
+    'function list(address nftContractAddr, uint256 tokenId, uint256 price) external returns (uint256)',
+    'function buyNFT(uint256 listId) external',
+    'function buyNFTWithCallback(uint256 listId) external',
+    'function cancelListing(uint256 listId) external',
+    // 读函数（view，不发交易）
+    'function paymentToken() view returns (address)',
+    'function nextListId() view returns (uint256)',
+    'function getListing(uint256 listId) view returns ((address seller, address nftOwner, address nftContractAddr, uint256 tokenId, uint256 price, bool isActive))',
+    // 事件（链上日志，供第 7 步监听）
+    'event NFTListed(uint256 indexed listId, address indexed seller, address indexed nftContractAddr, uint256 tokenId, uint256 price)',
+    'event NFTSold(uint256 indexed listId, address indexed seller, address indexed buyer, address nftContractAddr, uint256 tokenId, uint256 price)',
+    'event NFTListingCancelled(uint256 indexed listId)'
+  ]);
+
+  // ERC20 支付代币的最小 ABI（approve + 查询余额/额度/精度 + 扩展回调转账）
+  const ERC20_ABI = parseAbi([
+    'function approve(address spender, uint256 amount) returns (bool)',
+    'function allowance(address owner, address spender) view returns (uint256)',
+    'function balanceOf(address account) view returns (uint256)',
+    'function decimals() view returns (uint8)',
+    'function transferWithCallbackAndData(address to, uint256 value, bytes data) returns (bool)'
+  ]);
+
+  // ERC721 NFT 的最小 ABI（授权 + 查询归属 + 可选 mint）
+  const ERC721_ABI = parseAbi([
+    'function approve(address to, uint256 tokenId)',
+    'function getApproved(uint256 tokenId) view returns (address)',
+    'function ownerOf(uint256 tokenId) view returns (address)',
+    'function mint(address to)'
+  ]);
+
+  // --------------------------------------------------------------------------
+  // 【全局状态】相当于后端内存里的上下文变量。
+  // 前端没有"登录 session"，walletClient / account 就是当前用户上下文。
+  // --------------------------------------------------------------------------
+  let account = null;            // 当前连接的钱包地址
+  let publicClient = null;       // 只读 RPC 客户端
+  let walletClient = null;       // 签名写交易的客户端
+  let marketAddress = null;      // NFTMarket 合约地址
+  let tokenAddress = null;       // 支付用 ERC20 地址（从 market.paymentToken() 读取）
+  let tokenDecimals = 18;        // ERC20 精度，默认 18
+  let unwatch = null;            // 停止事件监听的函数（watchContractEvent 的返回值）
+
+  // --------------------------------------------------------------------------
+  // 【小工具函数】
+  // --------------------------------------------------------------------------
+  const $ = (id) => document.getElementById(id);   // 按 id 获取页面元素，类似 map.get(id)
+
+  function setStatus(elId, msg, isError = false) {
+    // 把执行结果写到页面上对应的状态区域；isError 控制红/绿文字
+    const el = $(elId);
+    el.textContent = msg;
+    el.className = 'status ' + (isError ? 'err' : 'ok');
+  }
+
+  function appendLog(msg) {
+    // 往 <pre id="eventLog"> 追加一行日志，并自动滚到底部
+    const box = $('eventLog');
+    box.textContent += msg + '\n';
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function now() {
+    return new Date().toISOString().replace('T', ' ').replace('Z', '');
+  }
+
+  function makeChain(id) {
+    // viem 需要一个 chain 对象描述当前网络；Chain ID 决定签名防重放的目标链
+    return {
+      id,
+      name: id === 31337 ? 'Anvil Local' : 'MetaMask 当前网络',
+      nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 },
+      rpcUrls: { default: { http: ['http://127.0.0.1:8545'] } }
+    };
+  }
+
+  function friendlyError(err) {
+    // 链上报错信息往往很长，取最关键的一行展示给操作者
+    return err.shortMessage || err.message || String(err);
+  }
+
+  function needWallet() {
+    // 第 1 步校验：钱包是否已连接（第 2 步读取配置只需要这一步）
+    if (!account || !walletClient || !publicClient) {
+      throw new Error('请先完成第 1 步：连接 MetaMask 钱包');
+    }
+  }
+
+  function needReady() {
+    // 每次发交易前做前置校验：钱包连没连、市场地址填没填
+    needWallet();
+    if (!marketAddress) {
+      throw new Error('请先完成第 2 步：填写 NFTMarket 合约地址并读取配置');
+    }
+  }
+
+  /**
+   * 统一的「发交易」包装函数（后端可把它理解成统一的事务提交模板）：
+   *   1. 调用 callback 里的 writeContract 拿到 txHash
+   *   2. 等待交易回执 waitForTransactionReceipt（等价于等待链上确认）
+   *   3. 检查 receipt.status === 'success'
+   *   4. 遍历 receipt.logs 解码事件并打印（类似解析回调消息）
+   */
+  async function sendTx(statusElId, actionName, submitFn) {
+    try {
+      needReady();
+      setStatus(statusElId, `${actionName}：等待钱包签名...`);
+      const hash = await submitFn();               // 第 1 步：MetaMask 弹窗签名并广播，返回交易哈希
+      if (!hash) {
+        // 幂等检查命中（已授权过），不需要发交易，直接结束
+        setStatus(statusElId, `${actionName}：已满足前置条件，无需重复发送交易`);
+        return null;
+      }
+      setStatus(statusElId, `${actionName}：已提交，tx=${hash}，等待打包确认...`);
+      const receipt = await publicClient.waitForTransactionReceipt({ hash }); // 第 2 步：等回执
+      if (receipt.status !== 'success') {
+        throw new Error('交易被链上回滚（revert），请检查授权、余额、挂单状态');
+      }
+      setStatus(statusElId, `${actionName}：成功！区块 #${receipt.blockNumber}，tx=${hash}`);
+
+      // 第 3 步：从回执 logs 中解码本合约事件（相当于消费本次交易产生的消息）
+      for (const log of receipt.logs) {
+        if (log.address.toLowerCase() !== marketAddress.toLowerCase()) continue;
+        try {
+          const decoded = decodeEventLog({ abi: MARKET_ABI, data: log.data, topics: log.topics, strict: true });
+          if (decoded.eventName === 'NFTListed') {
+            const a = decoded.args;
+            appendLog(`[${now()}] [本页交易] NFTListed 挂单ID=${a.listId} 卖家=${a.seller} NFT=${a.nftContractAddr} tokenId=${a.tokenId} 价格=${formatUnits(a.price, tokenDecimals)} Token`);
+          } else if (decoded.eventName === 'NFTSold') {
+            const a = decoded.args;
+            appendLog(`[${now()}] [本页交易] NFTSold 挂单ID=${a.listId} 卖家=${a.seller} 买家=${a.buyer} NFT=${a.nftContractAddr} tokenId=${a.tokenId} 价格=${formatUnits(a.price, tokenDecimals)} Token`);
+          } else if (decoded.eventName === 'NFTListingCancelled') {
+            appendLog(`[${now()}] [本页交易] NFTListingCancelled 挂单ID=${decoded.args.listId}`);
+          }
+        } catch (_) {
+          // 不是本合约 ABI 里的事件就忽略（比如 ERC20 的 Transfer）
+        }
+      }
+      return receipt;
+    } catch (err) {
+      setStatus(statusElId, `${actionName}：失败 - ${friendlyError(err)}`, true);
+      return null;
+    }
+  }
+
+  // ==========================================================================
+  // 第 1 步：连接钱包
+  // 前端不能像后端那样直接加载私钥签名；必须由用户点击按钮授权插件暴露地址。
+  // window.ethereum.request 是 EIP-1193 标准 RPC 调用，method 类似后端调用的接口名。
+  // ==========================================================================
+  $('btnConnect').addEventListener('click', async () => {
+    try {
+      if (!window.ethereum) {
+        throw new Error('未检测到 MetaMask，请先安装浏览器插件');
+      }
+      // 1. 请求账户授权（钱包会弹窗让用户确认）
+      const accounts = await window.ethereum.request({ method: 'eth_requestAccounts' });
+      account = accounts[0];
+
+      // 2. 查询当前所在链 ID（相当于确认连的是测试网还是主网）
+      const chainId = await window.ethereum.request({ method: 'eth_chainId' });
+      const chain = makeChain(parseInt(chainId, 16));
+
+      // 3. 用 MetaMask 作为传输层，创建「只读」和「读写」两个客户端
+      //    custom(window.ethereum) 会把所有 RPC 请求转发给 MetaMask
+      publicClient = createPublicClient({ chain, transport: custom(window.ethereum) });
+      walletClient = createWalletClient({ chain, transport: custom(window.ethereum), account });
+
+      $('walletInfo').innerHTML = `当前账户：<code>${account}</code> ｜ Chain ID：<code>${chain.id}</code>`;
+      setStatus('walletStatus', '钱包连接成功，可以继续第 2 步');
+    } catch (err) {
+      setStatus('walletStatus', '连接失败：' + friendlyError(err), true);
+    }
+  });
+
+  // 切换到本地 Anvil 链（31337）；若 MetaMask 尚未添加该网络会自动提示添加
+  $('btnSwitch').addEventListener('click', async () => {
+    try {
+      if (!window.ethereum) throw new Error('未检测到 MetaMask');
+      await window.ethereum.request({
+        method: 'wallet_switchEthereumChain',
+        params: [{ chainId: '0x7a69' }] // 0x7a69 = 十进制 31337
+      });
+      setStatus('walletStatus', '已切换到 Anvil 本地链，请重新点一次「连接钱包」刷新客户端');
+    } catch (err) {
+      // 错误码 4902 表示 MetaMask 里还没有这条链，调用添加网络接口
+      if (err.code === 4902) {
+        try {
+          await window.ethereum.request({
+            method: 'wallet_addEthereumChain',
+            params: [{
+              chainId: '0x7a69',
+              chainName: 'Anvil Local',
+              rpcUrls: ['http://127.0.0.1:8545'],
+              nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 }
+            }]
+          });
+          setStatus('walletStatus', '已添加并切换到 Anvil 本地链，请重新点一次「连接钱包」');
+        } catch (e2) {
+          setStatus('walletStatus', '添加网络失败：' + friendlyError(e2), true);
+        }
+      } else {
+        setStatus('walletStatus', '切换网络失败：' + friendlyError(err), true);
+      }
+    }
+  });
+
+  // 如果页面上钱包账户/网络被用户手动切换了，及时重置上下文，避免用错身份发交易
+  if (window.ethereum) {
+    window.ethereum.on('accountsChanged', (accs) => {
+      account = accs[0] || null;
+      setStatus('walletStatus', account ? `账户已切换为 ${account}` : '钱包已断开', !account);
+    });
+    window.ethereum.on('chainChanged', () => {
+      setStatus('walletStatus', '网络已切换，请重新点「连接钱包」以刷新客户端', true);
+    });
+  }
+
+  // ==========================================================================
+  // 第 2 步：读取市场配置
+  // readContract = GET 请求，不需要签名、不消耗 gas。
+  // 从 NFTMarket 合约读出 paymentToken，再读出该 Token 的 decimals，
+  // 以后输入「100」就能用 parseUnits('100', decimals) 正确换成 wei。
+  // ==========================================================================
+  $('btnLoadMarket').addEventListener('click', async () => {
+    try {
+      needWallet(); // 只校验钱包已连接；此时 marketAddress 还没赋值，不能调用 needReady()
+      marketAddress = $('marketAddress').value.trim();
+      if (!marketAddress) throw new Error('请填写 NFTMarket 合约地址');
+
+      tokenAddress = await publicClient.readContract({ address: marketAddress, abi: MARKET_ABI, functionName: 'paymentToken' });
+      const nextId = await publicClient.readContract({ address: marketAddress, abi: MARKET_ABI, functionName: 'nextListId' });
+      tokenDecimals = Number(await publicClient.readContract({ address: tokenAddress, abi: ERC20_ABI, functionName: 'decimals' }));
+
+      // localStorage = 浏览器本地小缓存，刷新页面后自动回填地址
+      localStorage.setItem('nftmarket_address', marketAddress);
+      $('marketInfo').innerHTML =
+        `支付 Token：<code>${tokenAddress}</code> ｜ 精度：<code>${tokenDecimals}</code> ｜ 下一个挂单ID：<code>${nextId}</code>`;
+      setStatus('marketStatus', '市场配置读取成功，可以开始上架或购买');
+    } catch (err) {
+      setStatus('marketStatus', '读取失败：' + friendlyError(err), true);
+    }
+  });
+
+  // 页面加载时回填上次保存的合约地址
+  if (localStorage.getItem('nftmarket_address')) {
+    $('marketAddress').value = localStorage.getItem('nftmarket_address');
+  }
+
+  // ==========================================================================
+  // 第 3 步：上架 NFT
+  // 3a：ERC721.approve(market, tokenId) —— 给市场合约「代转这个 NFT」的权限。
+  //     先用 getApproved 查一下，若已授权就跳过，节省一次 gas（类似幂等检查）。
+  // 3b：NFTMarket.list(nftAddr, tokenId, priceWei) —— 写入挂单，发出 NFTListed。
+  // ==========================================================================
+  $('btnApproveNft').addEventListener('click', async () => {
+    await sendTx('listStatus', '授权 NFT 给市场', async () => {
+      needReady();
+      const nft = $('listNft').value.trim();
+      const tokenId = BigInt($('listTokenId').value.trim()); // 链上 uint256 在 JS 里用 BigInt，避免精度丢失
+      if (!nft) throw new Error('请填写 NFT 合约地址');
+
+      const approved = await publicClient.readContract({
+        address: nft, abi: ERC721_ABI, functionName: 'getApproved', args: [tokenId]
+      });
+      if (approved.toLowerCase() === marketAddress.toLowerCase()) {
+        appendLog(`[${now()}] [提示] NFT ${tokenId} 已授权给市场，无需重复 approve`);
+        return null; // 用 return null 表示"不需要发交易"
+      }
+      return walletClient.writeContract({
+        address: nft, abi: ERC721_ABI, functionName: 'approve',
+        args: [marketAddress, tokenId], account, chain: makeChain(await walletClient.getChainId())
+      });
+    });
+  });
+
+  $('btnList').addEventListener('click', async () => {
+    await sendTx('listStatus', '上架 NFT', async () => {
+      needReady();
+      const nft = $('listNft').value.trim();
+      const tokenId = BigInt($('listTokenId').value.trim());
+      const priceWei = parseUnits($('listPrice').value.trim(), tokenDecimals); // 人类金额 -> wei
+      if (!nft) throw new Error('请填写 NFT 合约地址');
+      return walletClient.writeContract({
+        address: marketAddress, abi: MARKET_ABI, functionName: 'list',
+        args: [nft, tokenId, priceWei], account, chain: makeChain(await walletClient.getChainId())
+      });
+    });
+  });
+
+  // 可选：如果课程 NFT 合约提供 mint(address to)，可先铸造一个 NFT 再上架
+  $('btnMint').addEventListener('click', async () => {
+    await sendTx('listStatus', '铸造 NFT', async () => {
+      needReady();
+      const nft = $('listNft').value.trim();
+      if (!nft) throw new Error('请先填写 NFT 合约地址');
+      return walletClient.writeContract({
+        address: nft, abi: ERC721_ABI, functionName: 'mint',
+        args: [account], account, chain: makeChain(await walletClient.getChainId())
+      });
+    });
+  });
+
+  // ==========================================================================
+  // 第 4 步：普通购买 buyNFT
+  // 4a：ERC20.approve(market, priceWei) —— 授权市场划转你的 Token。
+  //     先用 allowance 查已授权额度，够用就跳过（幂等）。
+  // 4b：NFTMarket.buyNFT(listId) —— 合约内部划转 Token 与 NFT，发出 NFTSold。
+  // ==========================================================================
+  async function readListingPriceWei(listId) {
+    // 先读挂单（只读），拿到价格；验证挂单还在售，避免白点授权
+    const item = await publicClient.readContract({
+      address: marketAddress, abi: MARKET_ABI, functionName: 'getListing', args: [listId]
+    });
+    if (!item.isActive) throw new Error(`挂单 ${listId} 已成交或已下架`);
+    return item.price;
+  }
+
+  $('btnApproveToken').addEventListener('click', async () => {
+    await sendTx('buyStatus', '授权 ERC20 额度', async () => {
+      needReady();
+      const listId = BigInt($('buyListId').value.trim());
+      const priceWei = await readListingPriceWei(listId);
+      const current = await publicClient.readContract({
+        address: tokenAddress, abi: ERC20_ABI, functionName: 'allowance',
+        args: [account, marketAddress]
+      });
+      if (current >= priceWei) {
+        appendLog(`[${now()}] [提示] ERC20 授权额度已足够，无需重复 approve`);
+        return null;
+      }
+      return walletClient.writeContract({
+        address: tokenAddress, abi: ERC20_ABI, functionName: 'approve',
+        args: [marketAddress, priceWei], account, chain: makeChain(await walletClient.getChainId())
+      });
+    });
+  });
+
+  $('btnBuy').addEventListener('click', async () => {
+    await sendTx('buyStatus', '执行 buyNFT', async () => {
+      needReady();
+      const listId = BigInt($('buyListId').value.trim());
+      return walletClient.writeContract({
+        address: marketAddress, abi: MARKET_ABI, functionName: 'buyNFT',
+        args: [listId], account, chain: makeChain(await walletClient.getChainId())
+      });
+    });
+  });
+
+  // ==========================================================================
+  // 第 5 步：一键回调购买（不需要 ERC20 approve）
+  // 调用链：本页 ->（买家直接调用）Token.transferWithCallbackAndData
+  //         -> Token 从买家扣款转给市场 -> 回调 NFTMarket.tokensReceived
+  //         -> 发 NFTSold 事件、付卖家、转 NFT。
+  // 关键点：Token 的 msg.sender 必须是买家本人，才能从买家余额扣款，
+  //         所以不能让市场合约代调 transferWithCallbackAndData。
+  // ==========================================================================
+  $('btnCallbackBuy').addEventListener('click', async () => {
+    await sendTx('cbStatus', '一键回调购买', async () => {
+      needReady();
+      const listId = BigInt($('cbListId').value.trim());
+      // 先只读查挂单价格（readContract = GET，不花 gas）
+      const item = await publicClient.readContract({
+        address: marketAddress, abi: MARKET_ABI, functionName: 'getListing', args: [listId]
+      });
+      if (!item.isActive) throw new Error('挂单不存在或已结束');
+      // 等价于 Solidity 的 abi.encode(listId)，市场回调里用 abi.decode 还原
+      const data = encodeAbiParameters(parseAbiParameters('uint256'), [listId]);
+      return walletClient.writeContract({
+        address: tokenAddress, abi: ERC20_ABI, functionName: 'transferWithCallbackAndData',
+        args: [marketAddress, item.price, data],
+        account, chain: makeChain(await walletClient.getChainId())
+      });
+    });
+  });
+
+  // ==========================================================================
+  // 第 6 步：查询挂单（只读）
+  // readContract 的返回值是结构体，viem 会映射成 JS 对象，
+  // 注意 uint256 字段是 bigint，展示时需要 .toString() / formatUnits。
+  // ==========================================================================
+  $('btnQuery').addEventListener('click', async () => {
+    try {
+      needReady();
+      const listId = BigInt($('queryListId').value.trim());
+      const item = await publicClient.readContract({
+        address: marketAddress, abi: MARKET_ABI, functionName: 'getListing', args: [listId]
+      });
+      $('queryResult').innerHTML =
+        `挂单 #${listId}：卖家 <code>${item.seller}</code> ｜ NFT <code>${item.nftContractAddr}</code>` +
+        ` ｜ tokenId <code>${item.tokenId}</code> ｜ 价格 <code>${formatUnits(item.price, tokenDecimals)} Token</code>` +
+        ` ｜ 状态 <code>${item.isActive ? '在售' : '已结束'}</code>`;
+    } catch (err) {
+      $('queryResult').textContent = '查询失败：' + friendlyError(err);
+    }
+  });
+
+  // ==========================================================================
+  // 第 7 步：实时事件监听
+  // 与后台 viem_monitor.mjs 完全同构：watchContractEvent 每 pollingInterval 毫秒
+  // 拉取一次新日志（优先 eth_newFilter，不支持时回退 eth_getLogs），
+  // onLogs 是回调函数 —— 相当于后端消息消费者里的 handleMessage。
+  // ==========================================================================
+  $('btnWatch').addEventListener('click', async () => {
+    try {
+      needReady();
+      if (unwatch) { setStatus('eventLog', '已在监听中'); return; }
+      // 重新以当前市场地址建立监听（地址变更时也能生效）
+      unwatch = publicClient.watchContractEvent({
+        address: marketAddress,
+        abi: MARKET_ABI,
+        pollingInterval: 2000,
+        strict: true,
+        onLogs: (logs) => {
+          for (const log of logs) {
+            const a = log.args;
+            if (log.eventName === 'NFTListed') {
+              appendLog(`[${now()}] NFTListed 挂单ID=${a.listId} 卖家=${a.seller} NFT=${a.nftContractAddr} tokenId=${a.tokenId} 价格=${formatUnits(a.price, tokenDecimals)} Token`);
+            } else if (log.eventName === 'NFTSold') {
+              appendLog(`[${now()}] NFTSold 挂单ID=${a.listId} 卖家=${a.seller} 买家=${a.buyer} NFT=${a.nftContractAddr} tokenId=${a.tokenId} 价格=${formatUnits(a.price, tokenDecimals)} Token`);
+            } else if (log.eventName === 'NFTListingCancelled') {
+              appendLog(`[${now()}] NFTListingCancelled 挂单ID=${a.listId}`);
+            }
+          }
+        },
+        onError: (err) => appendLog(`[${now()}] [监听异常] ${friendlyError(err)}`)
+      });
+      appendLog(`[${now()}] 已开始监听 ${marketAddress} 的 NFTListed / NFTSold / NFTListingCancelled 事件`);
+      $('btnWatch').disabled = true;
+      $('btnUnwatch').disabled = false;
+    } catch (err) {
+      appendLog(`[${now()}] [启动监听失败] ${friendlyError(err)}`);
+    }
+  });
+
+  $('btnUnwatch').addEventListener('click', () => {
+    // watchContractEvent 返回一个取消订阅函数，调用它释放过滤器（类似关闭 MQ consumer）
+    if (unwatch) { unwatch(); unwatch = null; }
+    appendLog(`[${now()}] 已停止监听`);
+    $('btnWatch').disabled = false;
+    $('btnUnwatch').disabled = true;
+  });
+
+  $('btnClear').addEventListener('click', () => { $('eventLog').textContent = ''; });
+
+  // 页面初始化：默认禁用「停止监听」，等开始监听后再启用
+  $('btnUnwatch').disabled = true;
+</script>
+</body>
+</html>
